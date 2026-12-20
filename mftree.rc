@@ -1,8 +1,8 @@
-1 ICON "assets\\mftree.ico"
+1 ICON "@ICON@"
 
 1 VERSIONINFO
-FILEVERSION 0,1,0,0
-PRODUCTVERSION 0,1,0,0
+FILEVERSION @VERSION_COMMA@
+PRODUCTVERSION @VERSION_COMMA@
 FILEFLAGSMASK 0x3fL
 FILEFLAGS 0x0L
 FILEOS 0x40004L
@@ -15,11 +15,11 @@ BEGIN
         BEGIN
             VALUE "CompanyName", "MFTree"
             VALUE "FileDescription", "MFTree - fast NTFS storage analyser"
-            VALUE "FileVersion", "0.1.0"
+            VALUE "FileVersion", "@VERSION@"
             VALUE "InternalName", "mftree"
             VALUE "OriginalFilename", "mftree.exe"
             VALUE "ProductName", "MFTree"
-            VALUE "ProductVersion", "0.1.0"
+            VALUE "ProductVersion", "@VERSION@"
         END
     END
     BLOCK "VarFileInfo"
