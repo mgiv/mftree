@@ -98,6 +98,60 @@ pub enum FileCategory {
 }
 
 impl FileCategory {
+    /// Every category, in palette-index order.
+    pub const ALL: [FileCategory; 12] = [
+        FileCategory::Folder,
+        FileCategory::Video,
+        FileCategory::Image,
+        FileCategory::Audio,
+        FileCategory::Archive,
+        FileCategory::Code,
+        FileCategory::Document,
+        FileCategory::Executable,
+        FileCategory::Database,
+        FileCategory::Font,
+        FileCategory::DiskImage,
+        FileCategory::Other,
+    ];
+
+    /// Stable lowercase identifier used in JSON and --category filters.
+    pub fn slug(self) -> &'static str {
+        match self {
+            FileCategory::Folder => "folder",
+            FileCategory::Video => "video",
+            FileCategory::Image => "image",
+            FileCategory::Audio => "audio",
+            FileCategory::Archive => "archive",
+            FileCategory::Code => "code",
+            FileCategory::Document => "document",
+            FileCategory::Executable => "executable",
+            FileCategory::Database => "database",
+            FileCategory::Font => "font",
+            FileCategory::DiskImage => "disk_image",
+            FileCategory::Other => "other",
+        }
+    }
+
+    /// Parse a category slug or a few common aliases; case-insensitive.
+    pub fn from_slug(input: &str) -> Option<FileCategory> {
+        let slug = input.trim().to_ascii_lowercase();
+        Some(match slug.as_str() {
+            "folder" | "dir" | "directory" | "folders" => FileCategory::Folder,
+            "video" | "videos" => FileCategory::Video,
+            "image" | "images" | "picture" | "pictures" => FileCategory::Image,
+            "audio" | "sound" | "music" => FileCategory::Audio,
+            "archive" | "archives" | "zip" => FileCategory::Archive,
+            "code" | "source" => FileCategory::Code,
+            "document" | "documents" | "doc" | "docs" => FileCategory::Document,
+            "executable" | "executables" | "app" | "exe" | "binary" => FileCategory::Executable,
+            "database" | "databases" | "db" => FileCategory::Database,
+            "font" | "fonts" => FileCategory::Font,
+            "disk_image" | "disk-image" | "diskimage" | "iso" => FileCategory::DiskImage,
+            "other" | "misc" => FileCategory::Other,
+            _ => return None,
+        })
+    }
+
     pub fn label(self) -> &'static str {
         match self {
             FileCategory::Folder => "Folder",
@@ -270,6 +324,18 @@ mod tests {
         assert_eq!(format_pct(1, 3), "33.3%");
         assert_eq!(format_pct(1, 100_000), "<0.1%");
         assert_eq!(format_pct(0, 0), "0%");
+    }
+
+    #[test]
+    fn category_slugs_round_trip_and_aliases_parse() {
+        for (i, cat) in FileCategory::ALL.iter().enumerate() {
+            assert_eq!(FileCategory::from_slug(cat.slug()), Some(*cat));
+            assert_eq!(cat.palette_index(), i, "ALL must stay in palette-index order");
+        }
+        assert_eq!(FileCategory::from_slug("DIR"), Some(FileCategory::Folder));
+        assert_eq!(FileCategory::from_slug("docs"), Some(FileCategory::Document));
+        assert_eq!(FileCategory::from_slug("disk-image"), Some(FileCategory::DiskImage));
+        assert_eq!(FileCategory::from_slug("nope"), None);
     }
 
     #[test]
