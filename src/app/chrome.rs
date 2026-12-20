@@ -9,7 +9,7 @@ use super::theme::{
 use super::widgets::{
     action_button, badge, glyph, hairline_h, hairline_v, icon_button, metric_switch, node_icon_wrap, num, stat_pair, txt,
 };
-use super::{PARENT_ROW, ScanStatus, SortMode, State, ViewMode};
+use super::{DriveState, PARENT_ROW, ScanStatus, SortMode, State, ViewMode};
 use crate::format::{classify_file, format_count, format_elapsed, format_pct, human_bytes};
 use crate::scanner::{DriveInfo, Engine, Metric};
 
@@ -26,7 +26,11 @@ pub(crate) fn view(s: &State, cx: &mut Cx<State>) -> El {
     root = root.child(header(s));
     root = root.child(hairline_h());
     if s.result.is_some() {
-        root = root.child(toolbar(s)).child(workspace(s));
+        root = root.child(toolbar(s));
+        if s.preview_active {
+            root = root.child(preview_banner(s));
+        }
+        root = root.child(workspace(s));
     } else {
         root = root.child(scan_screen(s));
     }
@@ -87,7 +91,7 @@ fn header(s: &State) -> El {
     let scanning = matches!(s.status, ScanStatus::Scanning { .. });
     let rescan = action_button("rescan", if scanning { "Refresh" } else { "Rescan" }, Some(&ICON_REFRESH), true, true, |s, _tx| {
         let path = s.target_path.clone();
-        s.start_scan(&path);
+        s.rescan_path(&path);
     });
     row_el.child(rescan)
 }
@@ -129,11 +133,35 @@ fn drive_pill(s: &State, d: &DriveInfo) -> El {
     let bg = if active { P.panel_alt } else { P.panel.mix(P.bg_top, 0.45) };
     let border = if active { P.border_strong } else { P.border };
     let name_color = if active { P.text } else { P.text_soft };
-    let sub = if d.label.is_empty() {
+    let state = s.drive_state(&d.root);
+    let (status_text, status_color) = match state {
+        Some(DriveState::Scanning { progress, .. }) => (
+            match progress.fraction {
+                Some(f) => format!("Indexing {:.0}%", f.clamp(0.0, 1.0) * 100.0),
+                None => "Indexing".to_string(),
+            },
+            P.amber,
+        ),
+        Some(DriveState::Queued) => ("Queued".to_string(), P.blue),
+        Some(DriveState::Failed { .. }) => ("Index failed".to_string(), P.red),
+        _ => (String::new(), P.muted),
+    };
+    let sub = if !status_text.is_empty() {
+        status_text
+    } else if d.label.is_empty() {
         if d.file_system.is_empty() { "Local disk".to_string() } else { d.file_system.clone() }
     } else {
         d.label.clone()
     };
+    let sub_color = status_color;
+    let dot_color = match state {
+        Some(DriveState::Scanning { .. }) => P.amber,
+        Some(DriveState::Queued) => P.blue,
+        Some(DriveState::Failed { .. }) => P.red,
+        Some(DriveState::Ready) => P.green,
+        None => P.muted.alpha(0.0),
+    };
+    let label = format!("Scan drive {} {}", d.name, d.label);
     row()
         .h(44.0)
         .px(10.0)
@@ -144,20 +172,16 @@ fn drive_pill(s: &State, d: &DriveInfo) -> El {
         .border(1.0, border)
         .role("button")
         .focusable(true)
-        .label(format!("Scan drive {} {}", d.name, d.label))
+        .label(label)
         .hover(P.panel_hi)
         .press(P.inset)
-        .on_press(move |s: &mut State, _tx: &mut rune::Tx| {
-            if !(s.result.is_some() && s.active_root.eq_ignore_ascii_case(&root)) {
-                s.start_scan(&root);
-            }
-        })
+        .on_press(move |s: &mut State, _tx: &mut rune::Tx| s.select_drive(&root))
         .child(glyph(&ICON_DRIVE, 16.0, if active { P.accent } else { P.muted }))
         .child(
-            col().w(92.0).gap(3.0)
+            col().w(108.0).gap(3.0)
                 .child(row().w_full().gap(5.0).items_center().child(num(d.name.clone(), 12.5, 700.0, name_color)).child(
-                    text(sub).font(TextStyle::new(10.0, 500.0)).color(P.muted).truncate().grow(1.0),
-                ))
+                    text(sub).font(TextStyle::new(10.0, 500.0)).color(sub_color).truncate().grow(1.0),
+                ).child(el().size(6.0, 6.0).radius(3.0).fill(dot_color)))
                 .child(el().w_full().h(3.0).radius(1.5).fill(P.inset).child(el().w_frac(frac).h(3.0).radius(1.5).fill(bar_color)))
                 .child(row().w_full().justify_between().child(
                     text(format!("{} free", human_bytes(d.free_bytes))).font(TextStyle::new(9.8, 500.0)).color(P.muted),
@@ -166,7 +190,14 @@ fn drive_pill(s: &State, d: &DriveInfo) -> El {
 }
 
 fn engine_chip(s: &State) -> El {
-    let (dot, title, subtitle, amber) = if let Some(result) = &s.result {
+    let (dot, title, subtitle, amber) = if let ScanStatus::Scanning { progress, started, .. } = &s.status {
+        (
+            P.amber,
+            if s.preview_active { "Indexing".to_string() } else { "Scanning".to_string() },
+            format!("{} · {:.1} s", progress.phase, started.elapsed().as_secs_f32()),
+            true,
+        )
+    } else if let Some(result) = &s.result {
         let m = &result.meta;
         match m.engine {
             Engine::NtfsMft => (
@@ -182,13 +213,6 @@ fn engine_chip(s: &State) -> El {
                 true,
             ),
         }
-    } else if let ScanStatus::Scanning { progress, started, .. } = &s.status {
-        (
-            P.amber,
-            "Scanning".to_string(),
-            format!("{} · {:.1} s", progress.phase, started.elapsed().as_secs_f32()),
-            true,
-        )
     } else {
         (P.muted, "Idle".to_string(), "No volume loaded".to_string(), false)
     };
@@ -298,8 +322,37 @@ fn toolbar(s: &State) -> El {
         );
     }
     bar = bar.child(search_box);
+    if s.view == ViewMode::Treemap {
+        bar = bar.child(all_tiles_toggle(s.show_all));
+    }
     bar = bar.child(metric_switch(s.metric == Metric::Logical));
     bar
+}
+
+fn all_tiles_toggle(active: bool) -> El {
+    let fg = if active { P.accent_ink } else { P.text_soft };
+    let icon = if active { P.accent_ink } else { P.muted };
+    row()
+        .h(38.0)
+        .px(11.0)
+        .gap(6.0)
+        .shrink()
+        .items_center()
+        .radius(10.0)
+        .role("button")
+        .focusable(true)
+        .label(if active {
+            "Show all items in this folder: on"
+        } else {
+            "Show all items in this folder: off"
+        })
+        .fill(if active { P.accent } else { P.panel })
+        .border(1.0, if active { P.accent } else { P.border })
+        .hover(if active { P.accent_deep } else { P.panel_hi })
+        .press(P.inset)
+        .on_press(|s: &mut State, _tx: &mut rune::Tx| s.toggle_show_all())
+        .child(glyph(&ICON_TREEMAP, 14.0, icon))
+        .child(text("Show all").font(TextStyle::new(12.0, 620.0)).color(fg))
 }
 
 fn crumb_button(id: u32, name: String, root: bool) -> El {
@@ -505,6 +558,55 @@ fn hint(keys: &str, action: &str) -> El {
         .child(text(action).font(TextStyle::new(11.0, 480.0)).color(P.muted))
 }
 
+fn preview_banner(s: &State) -> El {
+    let (path, phase, frac, elapsed) = match &s.status {
+        ScanStatus::Scanning { path, progress, started } => (
+            path.clone(),
+            progress.phase,
+            progress.fraction.map(|f| f.clamp(0.0, 1.0)),
+            started.elapsed().as_secs_f32(),
+        ),
+        _ => return el().h(0.0),
+    };
+    let pct = frac.map(|f| format!("{:.0}%", f * 100.0)).unwrap_or_else(|| "…".to_string());
+    let fill = frac.unwrap_or(0.08).max(0.04);
+    let message = if s.preview_low_res {
+        format!("Showing a cached low-resolution summary while {path} is indexed")
+    } else {
+        format!("Showing the previous view while {path} is indexed")
+    };
+    row()
+        .w_full()
+        .h(38.0)
+        .px(22.0)
+        .gap(10.0)
+        .items_center()
+        .fill(P.amber.alpha(0.08))
+        .border(1.0, P.amber.alpha(0.18))
+        .child(badge("PREVIEW", P.amber, P.amber.alpha(0.16)))
+        .child(
+            text(message)
+                .font(TextStyle::new(12.0, 550.0))
+                .color(P.text_soft)
+                .truncate()
+                .grow(1.0)
+                .shrink()
+                .min_w(0.0),
+        )
+        .child(
+            text(format!("{phase} · {elapsed:.1} s"))
+                .font(TextStyle::new(11.0, 500.0))
+                .color(P.muted)
+                .truncate()
+                .max_w(280.0),
+        )
+        .child(
+            el().w(150.0).h(6.0).radius(3.0).fill(P.inset)
+                .child(el().w_frac(fill).h(6.0).radius(3.0).gradient(P.amber, P.accent)),
+        )
+        .child(num(pct, 12.0, 650.0, P.amber))
+}
+
 fn scan_screen(s: &State) -> El {
     let body: El = match &s.status {
         ScanStatus::Scanning { path, progress, started } => scanning_card(path, progress, *started, s),
@@ -523,7 +625,7 @@ fn scan_screen(s: &State) -> El {
                 .child(txt(format!("Ready to scan {p}"), 13.0, 450.0, P.muted))
                 .child(action_button("start-scan", "Scan now", Some(&ICON_BOLT), true, true, move |s, _tx| {
                     let path = p.clone();
-                    s.start_scan(&path);
+                    s.rescan_path(&path);
                 }));
             card
         }
@@ -601,7 +703,7 @@ fn failed_card(path: &str, message: &str, s: &State) -> El {
         .child(text(message.to_string()).font(TextStyle::new(13.0, 450.0)).color(P.muted).w_full().wrap())
         .child(action_button("retry-scan", "Try again", Some(&ICON_REFRESH), true, true, move |s, _tx| {
             let path = p.clone();
-            s.start_scan(&path);
+            s.rescan_path(&path);
         }))
         .child(if s.notice.is_some() {
             text(s.notice.clone().unwrap_or_default()).font(TextStyle::new(11.5, 500.0)).color(P.amber)

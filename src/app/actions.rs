@@ -67,7 +67,12 @@ pub(crate) fn full_path(result: &ScanResult, id: u32) -> String {
     path
 }
 
+#[cfg(test)]
 pub(crate) fn build_menu(result: &ScanResult, target: MenuTarget) -> PopupMenu {
+    build_menu_with(result, target, true)
+}
+
+pub(crate) fn build_menu_with(result: &ScanResult, target: MenuTarget, allow_delete: bool) -> PopupMenu {
     let id = match target {
         MenuTarget::Node(id) | MenuTarget::Parent(id) | MenuTarget::More(id) => id,
     };
@@ -103,7 +108,7 @@ pub(crate) fn build_menu(result: &ScanResult, target: MenuTarget) -> PopupMenu {
                 .separator()
                 .item(PopupItem::new("copy-path", "Copy path"))
                 .item(PopupItem::new("copy-name", "Copy name"));
-            if !is_root {
+            if !is_root && allow_delete {
                 menu = menu
                     .separator()
                     .item(PopupItem::new("delete-recycle", "Move to Recycle Bin").destructive(true))
@@ -118,7 +123,7 @@ pub(crate) fn open_menu(s: &State, target: MenuTarget, anchor: impl Into<PopupAn
     let Some(result) = s.result.as_ref() else {
         return;
     };
-    let menu = build_menu(result, target);
+    let menu = build_menu_with(result, target, !s.preview_active);
     if menu.entries().is_empty() {
         return;
     }
@@ -188,6 +193,10 @@ pub(crate) fn show_toast(s: &mut State, message: impl Into<String>, error: bool,
 
 /// Open the delete confirmation for a node.
 pub(crate) fn request_delete(s: &mut State, id: u32, permanent: bool, tx: &mut Tx) {
+    if s.preview_active {
+        show_toast(s, "Preview only — wait for indexing to finish before deleting", true, tx);
+        return;
+    }
     let Some(result) = s.result.clone() else { return };
     let Some(node) = result.nodes.get(id as usize) else { return };
     if id == result.root || node.parent == id {
@@ -300,7 +309,7 @@ pub(crate) fn poll_delete(s: &mut State, tx: &mut Tx) -> bool {
                 if !std::path::Path::new(&target).exists() {
                     target = s.active_root.clone();
                 }
-                s.start_scan(&target);
+                s.rescan_path(&target);
             } else {
                 show_toast(s, format!("{verb}: {} · press F5 to refresh", outcome.name), false, tx);
             }

@@ -1,9 +1,9 @@
 //! Compact retained scan tree shared by the MFT reader, the fallback walker and the UI.
 
-use serde::Serialize;
+use serde::{Deserialize, Serialize};
 
 /// Which engine produced a scan.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum Engine {
     /// Direct raw read of the NTFS Master File Table.
@@ -48,7 +48,7 @@ impl Metric {
 
 /// One retained directory or file. Children of a directory are a contiguous range in
 /// `ScanResult::children`.
-#[derive(Clone, Debug)]
+#[derive(Clone, Debug, Serialize, Deserialize)]
 pub struct Node {
     pub name: Box<str>,
     pub parent: u32,
@@ -81,14 +81,14 @@ impl Node {
 }
 
 /// One entry of the flat top-files list, with its full path precomputed once.
-#[derive(Clone, Debug)]
+#[derive(Clone, Debug, Serialize, Deserialize)]
 pub struct TopFile {
     pub node: u32,
     pub path: Box<str>,
 }
 
 /// Volume and scan metadata.
-#[derive(Clone, Debug, Serialize)]
+#[derive(Clone, Debug, Serialize, Deserialize)]
 pub struct ScanMeta {
     pub engine: Engine,
     pub volume_root: String,
@@ -147,7 +147,7 @@ impl Default for ScanMeta {
 }
 
 /// A complete scan result. Cheap to share behind an `Arc`.
-#[derive(Clone, Debug)]
+#[derive(Clone, Debug, Serialize, Deserialize)]
 pub struct ScanResult {
     pub nodes: Vec<Node>,
     pub children: Vec<u32>,

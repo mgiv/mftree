@@ -32,7 +32,6 @@ pub struct Palette {
     pub fuchsia: Color,
     pub lime: Color,
     pub indigo: Color,
-    pub sky: Color,
     pub slate: Color,
 }
 
@@ -63,40 +62,80 @@ pub static P: LazyLock<Palette> = LazyLock::new(|| Palette {
     fuchsia: Color::srgb(0xE879F9),
     lime: Color::srgb(0xA3E635),
     indigo: Color::srgb(0x818CF8),
-    sky: Color::srgb(0x38BDF8),
     slate: Color::srgb(0x94A3B8),
 });
 
-/// Stable colour for a directory (hashed from its name and sibling index).
-pub fn dir_color(name: &str, salt: usize) -> Color {
-    let dirs = [
-        P.accent_deep, P.blue, P.violet, P.amber, P.rose, P.green, P.sky, P.orange, P.indigo,
+/// Number of fill slots in the treemap / category palette.
+pub const TILE_PALETTE_LEN: usize = 12;
+
+/// Treemap fill for a palette slot. File-category colours use the same order as
+/// `FileCategory::palette_index`.
+pub fn tile_color(slot: usize) -> Color {
+    let slots = [
+        P.accent_deep, // Folder
+        P.rose,        // Video
+        P.cyan,        // Image
+        P.fuchsia,     // Audio
+        P.amber,       // Archive
+        P.green,       // Code
+        P.blue,        // Document
+        P.violet,      // Executable
+        P.orange,      // Database
+        P.lime,        // Font
+        P.indigo,      // Disk image
+        P.slate,       // Other
     ];
+    slots[slot % slots.len()]
+}
+
+/// RGB values matching `tile_color`, used to score colour contrast between neighbours.
+const TILE_RGB: [(f32, f32, f32); TILE_PALETTE_LEN] = [
+    (45.0, 212.0, 191.0),  // accent_deep
+    (251.0, 113.0, 133.0), // rose
+    (34.0, 211.0, 238.0),  // cyan
+    (232.0, 121.0, 249.0), // fuchsia
+    (251.0, 191.0, 36.0),  // amber
+    (74.0, 222.0, 128.0),  // green
+    (96.0, 165.0, 250.0),  // blue
+    (167.0, 139.0, 250.0), // violet
+    (251.0, 146.0, 60.0),  // orange
+    (163.0, 230.0, 53.0),  // lime
+    (129.0, 140.0, 248.0), // indigo
+    (148.0, 163.0, 184.0), // slate
+];
+
+/// Perceptual-ish RGB distance between two palette slots.
+pub fn tile_contrast(a: usize, b: usize) -> f32 {
+    let (ar, ag, ab) = TILE_RGB[a % TILE_PALETTE_LEN];
+    let (br, bg, bb) = TILE_RGB[b % TILE_PALETTE_LEN];
+    ((ar - br).powi(2) + (ag - bg).powi(2) + (ab - bb).powi(2)).sqrt()
+}
+
+/// Directory slots in their historical hash order.
+const DIR_SLOTS: [usize; 9] = [0, 6, 7, 4, 1, 5, 2, 8, 10];
+
+fn dir_hash(name: &str, salt: usize) -> usize {
     let mut h = salt as u64 ^ 0x9E37_79B9_7F4A_7C15;
     for b in name.as_bytes() {
         h = (h ^ *b as u64).wrapping_mul(0x100_0000_01B3);
     }
     h ^= h >> 29;
-    dirs[(h as usize) % dirs.len()]
+    h as usize
+}
+
+/// Preferred palette slot for a directory (hashed from its name and sibling index).
+pub fn dir_slot(name: &str, salt: usize) -> usize {
+    DIR_SLOTS[dir_hash(name, salt) % DIR_SLOTS.len()]
+}
+
+/// Stable colour for a directory (hashed from its name and sibling index).
+pub fn dir_color(name: &str, salt: usize) -> Color {
+    tile_color(dir_slot(name, salt))
 }
 
 /// Colour for a file category slot (matches `FileCategory::palette_index`).
 pub fn category_color(index: usize) -> Color {
-    let cats = [
-        P.accent_deep, // Folder
-        P.rose,       // Video
-        P.cyan,       // Image
-        P.fuchsia,    // Audio
-        P.amber,      // Archive
-        P.green,      // Code
-        P.blue,       // Document
-        P.violet,     // Executable
-        P.orange,     // Database
-        P.lime,       // Font
-        P.indigo,     // Disk image
-        P.slate,      // Other
-    ];
-    cats[index % cats.len()]
+    tile_color(index)
 }
 
 pub fn tabular(size: f32, weight: f32) -> TextStyle {

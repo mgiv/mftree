@@ -9,7 +9,7 @@ use rune::{Color, El, TextStyle, col, el, row, text};
 
 use super::State;
 use super::actions::{self, MenuTarget};
-use super::theme::{ICON_FOLDER, P, category_color, dir_color};
+use super::theme::{ICON_FOLDER, P, TILE_PALETTE_LEN, dir_slot, tile_color, tile_contrast};
 use super::widgets::glyph;
 use crate::format::{classify_file, format_count, human_bytes, human_bytes_short};
 use crate::scanner::{Metric, ScanResult};
@@ -62,6 +62,13 @@ struct Cell {
     depth: usize,
     fill: Color,
     border: Color,
+    /// Palette slot the node would use without neighbour constraints.
+    preferred_slot: usize,
+    /// Palette slot picked by the neighbour-aware colouring pass.
+    color_slot: usize,
+    /// Cell index of the owning container tile (None at the top level).
+    parent_cell: Option<usize>,
+    is_dir: bool,
 }
 
 #[derive(Clone, Copy)]
@@ -94,7 +101,8 @@ pub(crate) fn view(s: &State) -> El {
         h: REF_H - 12.0,
     };
     let mut cells: Vec<Cell> = Vec::with_capacity(256);
-    emit_level(s, &result, &children, root_rect, 0, 3.2, current, &mut cells);
+    emit_level(s, &result, &children, root_rect, 0, 3.2, current, None, &mut cells);
+    assign_tile_colors(&mut cells);
 
     let mut map = el().key("treemap").w_full().h_full();
     for (i, cell) in cells.iter().enumerate() {
@@ -117,6 +125,7 @@ fn treemap_children(s: &State, result: &ScanResult, id: u32) -> Vec<u32> {
     ids
 }
 
+#[allow(clippy::too_many_arguments)]
 fn emit_level(
     s: &State,
     result: &ScanResult,
@@ -125,6 +134,7 @@ fn emit_level(
     depth: usize,
     gap: f32,
     parent_id: u32,
+    parent_cell: Option<usize>,
     cells: &mut Vec<Cell>,
 ) {
     if rect.w < 8.0 || rect.h < 8.0 || cells.len() >= MAX_CELLS {
@@ -137,47 +147,67 @@ fn emit_level(
     }
     let total_area = rect.area();
     let min_area = if depth == 0 { TOP_MIN_AREA } else { NESTED_MIN_AREA };
+    // "Show all" applies to the folder currently open: every non-empty item gets its own
+    // tile instead of collapsing the tail into "+N more". Nested containers keep the compact
+    // grouping so a large drive does not turn into tens of thousands of cells unless the user
+    // opens one of those folders.
+    let show_all = s.show_all && depth == 0;
 
-    let mut items: Vec<Item> = Vec::with_capacity(children.len().min(128));
-    let mut tail_count = 0usize;
-    let mut tail_value = 0u64;
-    let mut hit_tail = false;
-    for &id in children {
-        let value = result.size(id, metric);
-        let area = value as f64 / total as f64 * total_area;
-        if !hit_tail && area >= min_area && cells.len() + items.len() + 2 < MAX_CELLS {
+    let mut items: Vec<Item> = Vec::with_capacity(if show_all { children.len() } else { children.len().min(128) });
+    if show_all {
+        for &id in children {
+            let value = result.size(id, metric);
+            if value == 0 {
+                continue;
+            }
             items.push(Item {
                 id: Some(id),
                 value,
-                area,
+                area: value as f64 / total as f64 * total_area,
                 count: 1,
             });
-        } else {
-            hit_tail = true;
-            tail_count += 1;
-            tail_value = tail_value.saturating_add(value);
         }
-    }
-    if tail_count > 0 {
-        let tail_area = tail_value as f64 / total as f64 * total_area;
-        if items.is_empty() || tail_area >= MORE_MIN_AREA {
-            // Recompute areas so included items plus the tail tile fill the whole rectangle.
-            let included_value: u64 = items.iter().map(|i| i.value).sum();
-            let denom = included_value.saturating_add(tail_value).max(1);
-            for it in &mut items {
-                it.area = it.value as f64 / denom as f64 * total_area;
-            }
-            let last_area = if included_value == 0 {
-                total_area
+    } else {
+        let mut tail_count = 0usize;
+        let mut tail_value = 0u64;
+        let mut hit_tail = false;
+        for &id in children {
+            let value = result.size(id, metric);
+            let area = value as f64 / total as f64 * total_area;
+            if !hit_tail && area >= min_area && cells.len() + items.len() + 2 < MAX_CELLS {
+                items.push(Item {
+                    id: Some(id),
+                    value,
+                    area,
+                    count: 1,
+                });
             } else {
-                (total_area - items.iter().map(|i| i.area).sum::<f64>()).max(0.0)
-            };
-            items.push(Item {
-                id: None,
-                value: tail_value,
-                area: last_area,
-                count: tail_count,
-            });
+                hit_tail = true;
+                tail_count += 1;
+                tail_value = tail_value.saturating_add(value);
+            }
+        }
+        if tail_count > 0 {
+            let tail_area = tail_value as f64 / total as f64 * total_area;
+            if items.is_empty() || tail_area >= MORE_MIN_AREA {
+                // Recompute areas so included items plus the tail tile fill the whole rectangle.
+                let included_value: u64 = items.iter().map(|i| i.value).sum();
+                let denom = included_value.saturating_add(tail_value).max(1);
+                for it in &mut items {
+                    it.area = it.value as f64 / denom as f64 * total_area;
+                }
+                let last_area = if included_value == 0 {
+                    total_area
+                } else {
+                    (total_area - items.iter().map(|i| i.area).sum::<f64>()).max(0.0)
+                };
+                items.push(Item {
+                    id: None,
+                    value: tail_value,
+                    area: last_area,
+                    count: tail_count,
+                });
+            }
         }
     }
     if items.is_empty() {
@@ -197,8 +227,17 @@ fn emit_level(
     squarify(&items, rect, &mut placed);
 
     for (item, raw_rect) in placed {
-        let cell_rect = raw_rect.inset(gap * 0.5, gap * 0.5);
-        if cell_rect.w < 2.0 || cell_rect.h < 2.0 {
+        let cell_rect = if show_all {
+            raw_rect
+        } else {
+            raw_rect.inset(gap * 0.5, gap * 0.5)
+        };
+        let too_small = if show_all {
+            cell_rect.w <= 0.0 || cell_rect.h <= 0.0
+        } else {
+            cell_rect.w < 2.0 || cell_rect.h < 2.0
+        };
+        if too_small {
             continue;
         }
         let Some(id) = item.id else {
@@ -212,12 +251,16 @@ fn emit_level(
                 depth,
                 fill: P.panel_hi.mix(P.inset, 0.20),
                 border: P.border_strong.alpha(0.7),
+                preferred_slot: 0,
+                color_slot: 0,
+                parent_cell,
+                is_dir: false,
             });
             continue;
         };
         let node = &result.nodes[id as usize];
-        let base = node_color(result, id, depth);
         let is_dir = node.is_dir;
+        let preferred_slot = node_preferred_slot(result, id, depth);
         let can_recurse = is_dir
             && depth < MAX_DEPTH
             && node.child_count > 0
@@ -226,14 +269,19 @@ fn emit_level(
             && cell_rect.area() >= RECURSE_MIN_AREA
             && cells.len() + 2 < MAX_CELLS;
         if can_recurse {
-            let fill = base.mix(P.bg_top, if depth == 0 { 0.79 } else { 0.81 });
+            let fill = tile_fill(preferred_slot, true, true, depth);
             cells.push(Cell {
                 kind: CellKind::Node { id, container: true },
                 rect: cell_rect,
                 depth,
                 fill,
                 border: P.bg_top.alpha(0.85),
+                preferred_slot,
+                color_slot: preferred_slot,
+                parent_cell,
+                is_dir: true,
             });
+            let container_idx = cells.len() - 1;
             let kids = treemap_children(s, result, id);
             let header = if depth == 0 { HEADER_H } else { 22.0 };
             let pad_x = 3.0;
@@ -246,37 +294,161 @@ fn emit_level(
             };
             // Descendants paint above the container cell, so emit them after pushing it.
             if inner.w >= 14.0 && inner.h >= 12.0 {
-                emit_level(s, result, &kids, inner, depth + 1, 2.2, id, cells);
+                emit_level(
+                    s,
+                    result,
+                    &kids,
+                    inner,
+                    depth + 1,
+                    2.2,
+                    id,
+                    Some(container_idx),
+                    cells,
+                );
             }
         } else {
-            let fill = if is_dir { base.mix(P.bg_top, 0.73) } else { base.mix(P.bg_top, 0.76) };
+            let fill = tile_fill(preferred_slot, is_dir, false, depth);
             cells.push(Cell {
                 kind: CellKind::Node { id, container: false },
                 rect: cell_rect,
                 depth,
                 fill,
                 border: P.bg_top.alpha(0.75),
+                preferred_slot,
+                color_slot: preferred_slot,
+                parent_cell,
+                is_dir,
             });
         }
     }
 }
 
-fn node_color(result: &ScanResult, id: u32, depth: usize) -> Color {
+fn node_preferred_slot(result: &ScanResult, id: u32, depth: usize) -> usize {
     let node = &result.nodes[id as usize];
     if node.is_dir {
         let salt = (id as usize).wrapping_mul(2654435761) ^ (node.parent as usize) ^ (depth * 131);
-        dir_color(&node.name, salt)
+        dir_slot(&node.name, salt)
     } else {
-        category_color(classify_file(&node.name).palette_index())
+        classify_file(&node.name).palette_index()
+    }
+}
+
+fn tile_fill(slot: usize, is_dir: bool, container: bool, depth: usize) -> Color {
+    let base = tile_color(slot);
+    if container {
+        base.mix(P.bg_top, if depth == 0 { 0.79 } else { 0.81 })
+    } else if is_dir {
+        base.mix(P.bg_top, 0.73)
+    } else {
+        base.mix(P.bg_top, 0.76)
+    }
+}
+
+/// Sibling tiles are separated by a small gap; expanding by this much treats tiles across a
+/// gap as touching neighbours while ignoring cells on the far side of a container.
+const TOUCH_TOLERANCE: f32 = 2.0;
+/// Preferred colours closer than this to a neighbour are replaced by a more contrasting slot.
+const MIN_TILE_CONTRAST: f32 = 90.0;
+
+fn rect_contains(outer: Rect, inner: Rect) -> bool {
+    let eps = 0.01;
+    outer.x <= inner.x + eps
+        && outer.y <= inner.y + eps
+        && outer.x + outer.w >= inner.x + inner.w - eps
+        && outer.y + outer.h >= inner.y + inner.h - eps
+}
+
+fn rects_touch(a: Rect, b: Rect, tol: f32) -> bool {
+    let ax1 = a.x - tol;
+    let ay1 = a.y - tol;
+    let ax2 = a.x + a.w + tol;
+    let ay2 = a.y + a.h + tol;
+    let bx1 = b.x - tol;
+    let by1 = b.y - tol;
+    let bx2 = b.x + b.w + tol;
+    let by2 = b.y + b.h + tol;
+    ax1 < bx2 && bx1 < ax2 && ay1 < by2 && by1 < ay2
+}
+
+/// Greedy graph colouring so touching tiles (and a container and its children) never share a
+/// colour. Preferred directory/category colours are kept whenever they are distinct enough from
+/// every neighbour; otherwise the unused palette slot with the best contrast to its neighbours
+/// wins.
+fn assign_tile_colors(cells: &mut [Cell]) {
+    let nodes: Vec<usize> = cells
+        .iter()
+        .enumerate()
+        .filter(|(_, cell)| matches!(cell.kind, CellKind::Node { .. }))
+        .map(|(index, _)| index)
+        .collect();
+    let count = nodes.len();
+    let mut adj: Vec<Vec<usize>> = vec![Vec::new(); count];
+    for a in 0..count {
+        let ia = nodes[a];
+        for b in (a + 1)..count {
+            let ib = nodes[b];
+            let (ca, cb) = (&cells[ia], &cells[ib]);
+            let parent_edge = ca.parent_cell == Some(ib) || cb.parent_cell == Some(ia);
+            let edge = parent_edge
+                || (!rect_contains(ca.rect, cb.rect)
+                    && !rect_contains(cb.rect, ca.rect)
+                    && rects_touch(ca.rect, cb.rect, TOUCH_TOLERANCE));
+            if edge {
+                adj[a].push(b);
+                adj[b].push(a);
+            }
+        }
+    }
+    let mut order: Vec<usize> = (0..count).collect();
+    order.sort_unstable_by(|&a, &b| adj[b].len().cmp(&adj[a].len()).then_with(|| a.cmp(&b)));
+    let mut chosen = vec![usize::MAX; count];
+    for &a in &order {
+        let neighbour_slots: Vec<usize> = adj[a]
+            .iter()
+            .filter_map(|&b| (chosen[b] != usize::MAX).then_some(chosen[b]))
+            .collect();
+        let contrast = |slot: usize| -> f32 {
+            if neighbour_slots.is_empty() {
+                return f32::INFINITY;
+            }
+            neighbour_slots
+                .iter()
+                .map(|&other| tile_contrast(slot, other))
+                .fold(f32::INFINITY, f32::min)
+        };
+        let cell = &mut cells[nodes[a]];
+        let preferred = cell.preferred_slot % TILE_PALETTE_LEN;
+        let preferred_taken = neighbour_slots.contains(&preferred);
+        let slot = if !preferred_taken && contrast(preferred) >= MIN_TILE_CONTRAST {
+            preferred
+        } else {
+            // Pick the unused colour that is furthest from every coloured neighbour.
+            let mut best = preferred;
+            let mut best_score = -1.0f32;
+            for step in 1..TILE_PALETTE_LEN {
+                let candidate = (preferred + step) % TILE_PALETTE_LEN;
+                if neighbour_slots.contains(&candidate) {
+                    continue;
+                }
+                let score = contrast(candidate);
+                if score > best_score + 0.01 {
+                    best = candidate;
+                    best_score = score;
+                }
+            }
+            if best_score < 0.0 { preferred } else { best }
+        };
+        chosen[a] = slot;
+        cell.color_slot = slot;
+        let container = matches!(cell.kind, CellKind::Node { container: true, .. });
+        cell.fill = tile_fill(slot, cell.is_dir, container, cell.depth);
     }
 }
 
 /// Squarified treemap packing (Bruls, Huizing, van Wijk). `items` areas sum to `rect.area()`.
 fn squarify(items: &[Item], mut rect: Rect, out: &mut Vec<(Item, Rect)>) {
     let mut start = 0usize;
-    let mut guard = 0usize;
-    while start < items.len() && rect.w > 0.01 && rect.h > 0.01 && guard < 4096 {
-        guard += 1;
+    while start < items.len() && rect.w > 0.01 && rect.h > 0.01 {
         let side = rect.w.min(rect.h) as f64;
         let mut end = start + 1;
         let mut best = worst_ratio(&items[start..end], side);
@@ -607,6 +779,158 @@ mod tests {
                 let oy = (a.y + a.h).min(b.y + b.h) - a.y.max(b.y);
                 let overlap = ox.max(0.0) * oy.max(0.0);
                 assert!(overlap < 2.0, "overlap {overlap} between {:?} and {:?}", a, b);
+            }
+        }
+    }
+
+    fn test_cell(
+        rect: Rect,
+        preferred_slot: usize,
+        parent_cell: Option<usize>,
+        is_dir: bool,
+        container: bool,
+        depth: usize,
+    ) -> Cell {
+        Cell {
+            kind: CellKind::Node { id: 1, container },
+            rect,
+            depth,
+            fill: P.panel,
+            border: P.border,
+            preferred_slot,
+            color_slot: preferred_slot,
+            parent_cell,
+            is_dir,
+        }
+    }
+
+    #[test]
+    fn touching_tiles_and_parent_child_never_share_a_colour() {
+        // Three stacked siblings with the same preferred colour, separated by the 3.2 px gap.
+        let mut cells = vec![
+            test_cell(Rect { x: 0.0, y: 0.0, w: 100.0, h: 100.0 }, 5, None, false, false, 0),
+            test_cell(Rect { x: 0.0, y: 103.2, w: 100.0, h: 100.0 }, 5, None, false, false, 0),
+            test_cell(Rect { x: 0.0, y: 206.4, w: 100.0, h: 100.0 }, 5, None, false, false, 0),
+            // A container and its child, both preferring slot 0.
+            test_cell(Rect { x: 200.0, y: 0.0, w: 240.0, h: 220.0 }, 0, None, true, true, 0),
+            test_cell(Rect { x: 203.0, y: 25.0, w: 234.0, h: 192.0 }, 0, Some(3), true, false, 1),
+        ];
+        assign_tile_colors(&mut cells);
+        assert_ne!(cells[0].color_slot, cells[1].color_slot);
+        assert_ne!(cells[1].color_slot, cells[2].color_slot);
+        assert_ne!(cells[3].color_slot, cells[4].color_slot);
+        // Slots stay inside the palette.
+        assert!(cells.iter().all(|c| c.color_slot < TILE_PALETTE_LEN));
+        // Every geometry-touching pair differs.
+        for i in 0..cells.len() {
+            for j in (i + 1)..cells.len() {
+                let (a, b) = (&cells[i], &cells[j]);
+                let parent_edge = a.parent_cell == Some(j) || b.parent_cell == Some(i);
+                let touching = parent_edge
+                    || (!rect_contains(a.rect, b.rect)
+                        && !rect_contains(b.rect, a.rect)
+                        && rects_touch(a.rect, b.rect, TOUCH_TOLERANCE));
+                if touching {
+                    assert_ne!(a.color_slot, b.color_slot, "cells {i} and {j} touch");
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn preferred_colour_is_kept_when_there_is_no_conflict() {
+        let mut cells = vec![
+            test_cell(Rect { x: 0.0, y: 0.0, w: 60.0, h: 60.0 }, 4, None, false, false, 0),
+            test_cell(Rect { x: 300.0, y: 300.0, w: 60.0, h: 60.0 }, 4, None, false, false, 0),
+        ];
+        assign_tile_colors(&mut cells);
+        assert_eq!(cells[0].color_slot, 4);
+        assert_eq!(cells[1].color_slot, 4);
+    }
+
+    #[test]
+    fn show_all_emits_every_item_in_the_current_folder() {
+        use crate::scanner::model::{RawEntry, ScanMeta, build_tree};
+        let count = 50u32;
+        let mut raw = vec![RawEntry {
+            rec: 0,
+            parent_rec: 0,
+            name: "C:".into(),
+            logical: 0,
+            allocated: 0,
+            is_dir: true,
+        }];
+        for i in 0..count {
+            let size = (i as u64 + 1) * 100;
+            raw.push(RawEntry {
+                rec: i + 1,
+                parent_rec: 0,
+                name: format!("f{i}.bin").into(),
+                logical: size,
+                allocated: size,
+                is_dir: false,
+            });
+        }
+        let result = build_tree(raw, 0, "C:".into(), ScanMeta::default(), &[]);
+        let mut state = State::default();
+        let children = treemap_children(&state, &result, result.root);
+        let rect = Rect { x: 0.0, y: 0.0, w: REF_W, h: REF_H };
+
+        state.show_all = false;
+        let mut cells = Vec::new();
+        emit_level(&state, &result, &children, rect, 0, 3.2, 0, None, &mut cells);
+        assert!(cells.iter().any(|c| matches!(c.kind, CellKind::More { .. })));
+        let default_nodes = cells
+            .iter()
+            .filter(|c| matches!(c.kind, CellKind::Node { .. }))
+            .count();
+        assert!(default_nodes < count as usize);
+
+        state.show_all = true;
+        let mut cells = Vec::new();
+        emit_level(&state, &result, &children, rect, 0, 3.2, 0, None, &mut cells);
+        assert!(!cells.iter().any(|c| matches!(c.kind, CellKind::More { .. })));
+        assert_eq!(cells.len(), count as usize);
+        let mut ids: Vec<u32> = cells
+            .iter()
+            .filter_map(|c| match c.kind {
+                CellKind::Node { id, .. } => Some(id),
+                CellKind::More { .. } => None,
+            })
+            .collect();
+        ids.sort_unstable();
+        assert_eq!(ids, (1..=count).collect::<Vec<_>>());
+    }
+
+    #[test]
+    fn demo_treemap_has_no_same_coloured_neighbours() {
+        use crate::scanner::demo::demo_result;
+        let result = demo_result();
+        let state = State::default();
+        let children = treemap_children(&state, &result, result.root);
+        let rect = Rect { x: 0.0, y: 0.0, w: REF_W, h: REF_H };
+        let mut cells = Vec::new();
+        emit_level(&state, &result, &children, rect, 0, 3.2, result.root, None, &mut cells);
+        assign_tile_colors(&mut cells);
+        let nodes: Vec<usize> = cells
+            .iter()
+            .enumerate()
+            .filter(|(_, c)| matches!(c.kind, CellKind::Node { .. }))
+            .map(|(i, _)| i)
+            .collect();
+        assert!(nodes.len() > 20);
+        for a in 0..nodes.len() {
+            for b in (a + 1)..nodes.len() {
+                let (ia, ib) = (nodes[a], nodes[b]);
+                let (ca, cb) = (&cells[ia], &cells[ib]);
+                let parent_edge = ca.parent_cell == Some(ib) || cb.parent_cell == Some(ia);
+                let touching = parent_edge
+                    || (!rect_contains(ca.rect, cb.rect)
+                        && !rect_contains(cb.rect, ca.rect)
+                        && rects_touch(ca.rect, cb.rect, TOUCH_TOLERANCE));
+                if touching {
+                    assert_ne!(ca.color_slot, cb.color_slot, "cells {ia} and {ib} touch");
+                }
             }
         }
     }

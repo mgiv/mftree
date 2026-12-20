@@ -22,8 +22,8 @@ Four linked views share one scan: **Treemap**, **Browser**, **Tree** and **Top f
   - Reads the unnamed `$DATA` attribute for logical size and allocated bytes, including resident, non-resident, compressed and sparse files.
   - Leaves out NTFS metadata records 0–15 (`$MFT`, `$LogFile`, `$Bitmap`, `$Extend`, …).
   - Attaches orphan records to the root so deleted/stale parent references do not lose data, and reports corrupt-record and orphan counts.
-- **Parallel directory-walker fallback** — Rayon work-stealing walk using `std::fs`; skips symlinks and reparse points (junction/cloud placeholders), rounds sizes to the volume cluster size, and records unreadable paths. The UI shows an amber notice whenever the fallback was used and why.
-- **Treemap** — squarified nested treemap over the current folder. Cells are laid out in a fixed reference space with fractional coordinates, nested down four levels; small children collapse into a `+N more` tile. Single click on a folder tile or its header strip drills into that folder (its children fill the map); single click on a file selects it; double click a file reveals it in its parent folder in Browser. Container frames are not interactive themselves, so moving or clicking across the gaps between nested tiles never highlights or selects the outer folder — only a container's header strip opens or selects it (and right-click opens its context menu).
+- **Parallel directory-walker fallback** — Rayon work-stealing walk using `std::fs`; skips symlinks and reparse points (junction/cloud placeholders), rounds sizes to the volume cluster size, and records unreadable paths. The UI shows an amber notice whenever the fallback was used and why. In the desktop app each drive scan gets its own Rayon pool, so a big drive's walk cannot starve a background drive.
+- **Treemap** — squarified nested treemap over the current folder. Cells are laid out in a fixed reference space with fractional coordinates, nested down four levels; small children collapse into a `+N more` tile by default, and a **Show all** toggle (or `a`) draws every non-empty item in the current folder instead (nested containers stay grouped; very large folders can be slow). Touching tiles and container/child pairs are graph-coloured from a 12-colour palette so neighbours never share a colour — the preferred category or directory colour is only replaced when it clashes with, or is too close to, a neighbour's colour. Single click on a folder tile or its header strip drills into that folder (its children fill the map); single click on a file selects it; double click a file reveals it in its parent folder in Browser. Container frames are not interactive themselves, so moving or clicking across the gaps between nested tiles never highlights or selects the outer folder — only a container's header strip opens or selects it (and right-click opens its context menu).
 - **Browser** — ncdu/gdu-style directory table with full breadcrumb paths, share bars, per-row percent and allocated/logical size. A leading `..` row goes up one folder (every folder except the drive root). Single-click a folder to enter it; single-click a file to select it. Sort by **Largest**, **Name** or **Most items**. Search runs across every scanned node and ranks matches by size; the result list is virtualised.
 - **Tree** — collapsible directory tree, flattened into virtual rows; Enter/Right expands a folder, Left collapses or goes up.
 - **Top files** — the 1,500 largest files inside the scanned scope, ranked, with category and path; Enter reveals the file in Browser.
@@ -32,11 +32,14 @@ Four linked views share one scan: **Treemap**, **Browser**, **Tree** and **Top f
 - **Agent-ready CLI** — every desktop view and action has a CLI equivalent: `scan`, `ls`, `top`, `search`, `tree`, `drives`, `delete` (Recycle Bin or permanent), `open` and `reveal`. Every command supports `--json` with one uniform envelope (`ok`, structured `error` with `code`/`message`/`hint`), bounded lists with totals and `truncated`, metric and filter options, and a built-in `mftree help agent` guide. Destructive commands never prompt: they require `--yes`, support `--dry-run`, and refuse drive roots.
 - **Allocated / Logical switch** — recomputes every view, ranking and search result for the chosen metric.
 - **Live scan progress** — phase, fraction, detail, elapsed time and engine while scanning, with an Elevate shortcut when running unelevated.
-- **Drive pills** — every mounted drive with free space and usage bar; click to scan that drive.
+- **Drive pills & background indexing** — the startup drive is indexed first and every other mounted drive is queued and indexed in the background while the app runs. Pills show each drive's state (yellow indexing with percent, Queued, Index failed, or a green ready dot) alongside free space and usage. Clicking a ready drive switches to its cached in-memory result instantly without reindexing; clicking one that is still indexing joins its live progress; switching back restores that drive's folder and selection. Rescan/F5 explicitly refreshes the active drive and keeps the previous view on screen while it runs.
+- **Cached low-resolution previews** — every completed whole-drive scan also saves a bounded preview (4,096 nodes, depth 5, up to 64 children per folder, top 300 files) to `%LOCALAPPDATA%\mgiv\MFTree\previews\<drive>.json` (override the directory with `MFTREE_CACHE_DIR`). On startup, or when switching to a drive that is still indexing, the cached preview paints immediately with an amber **PREVIEW** banner and live progress; it is replaced when the fresh index lands, ignored if the volume serial or cache version changes, and delete actions stay disabled until the full index is ready.
 - **App icon and title** — custom mint/blue treemap mark embedded in the executable and used for the title bar, taskbar, Alt+Tab and Start Menu shortcut.
-- **Keyboard** — `1`–`4` switch views, `↑`/`↓` or `j`/`k` move, `Home`/`End`, `Enter` open/expand, `Backspace`/`Left` go up, `F5` rescan, `Ctrl+F` or `/` focus search, `Esc` clear search/selection.
+- **Keyboard** — `1`–`4` switch views, `↑`/`↓` or `j`/`k` move, `Home`/`End`, `Enter` open/expand, `Backspace`/`Left` go up, `a` toggle Show all in Treemap, `F5` rescan, `Ctrl+F` or `/` focus search, `Esc` clear search/selection.
 
 ![Scanning](docs/screenshots/scanning.png)
+
+![Cached low-resolution preview shown while C: indexes](docs/screenshots/preview.png)
 
 ## Build and run
 
@@ -141,7 +144,7 @@ Debug builds enable Rune's headless tooling. Headless runs never trigger UAC.
 cargo run -- --scene demo --snap out.png --size 1440x900 --theme dark
 ```
 
-Scenes: `demo` (Treemap), `browser`, `cyberpunk` (Treemap at Games\Cyberpunk 2077), `browser-cyberpunk`, `tree`, `files`, `search`, `scanning`, `deep` (deep breadcrumb with a `..` row), `delete` (Recycle Bin confirmation dialog). They render a deterministic synthetic volume from `src/scanner/demo.rs`, so no real files are touched. Release builds omit Rune's tooling feature and do not accept `--snap`/`--scene`.
+Scenes: `demo` (Treemap), `browser`, `cyberpunk` (Treemap at Games\Cyberpunk 2077), `browser-cyberpunk`, `tree`, `files`, `search`, `scanning`, `preview` (cached preview banner while indexing), `show-all` (Treemap Show all active), `deep` (deep breadcrumb with a `..` row), `delete` (Recycle Bin confirmation dialog). They render a deterministic synthetic volume from `src/scanner/demo.rs`, so no real files are touched. Release builds omit Rune's tooling feature and do not accept `--snap`/`--scene`.
 
 ```powershell
 cargo test
@@ -163,8 +166,9 @@ Ryzen 5 5600 (6 cores / 12 threads), 16 GB RAM, Windows 11, release build.
 - **Fallback:** run unelevated, Auto mode on `src` reports `engine = directory_walk` with `MFT scan unavailable (Administrator access is required to read the NTFS Master File Table); used the directory walker.`
 - **Live GUI checks:** started unelevated on a scratch folder via `MFTREE_PATH`; verified the window icon, top-row tabs, single-click folder entry, the leading `..` row going back up, and the `--no-elevate` launch producing one window with no console left behind. The elevated live window was also checked on a real `C:\` MFT scan.
 - **Publishing (app-publish):** the MFTree manifest was exercised with `plan`, `verify --source`, `verify --source --smoke`, `install`, `status`, `verify`, `verify --smoke` (25/25 checks), `update` (idempotent no-op and a payload update that kept the previous build), two `rollback`s, `uninstall` (`complete=true`, no leftovers) and reinstall. The installed exe was also run elevated to scan `D:\` with the MFT engine.
+- **Drive caching, previews and Treemap (live check):** launched unelevated with cached previews for `C:` and `D:`; the window painted the cached `C:` preview with the PREVIEW banner immediately while the walk ran, the background `D:` drive finished while `C:` was still indexing (dedicated Rayon pool) and showed its label with a green dot, switching to `D:` showed its full in-memory result with both preview files untouched and no new scan, and switching back to `C:` after its background scan finished showed the full result. Refresh kept the previous full view under the "Showing the previous view" banner; Show all (toolbar button and `a`) expanded the current folder's small items; neighbours in the rendered treemap always had different colours.
 - **Context menus (live check):** right-clicked Browser rows (normal and search results), nested treemap tiles, Tree rows and the `..` parent row; Copy path/name, Open in MFTree and the delete dialog (Cancel, Escape, confirm) were exercised against a scratch folder. Recycle Bin delete removed the file and folder trees, permanent delete removed a read-only-capable file, the toast appeared and expired on its own, F5 refreshed the list, and F5 kept the current folder after a rescan.
-- **Tests:** `cargo test` passes 47 unit tests and 11 process-level CLI tests. Unit tests cover MFT fixups, attribute/runlist parsing, name-namespace preference, compressed/sparse sizes, tree aggregation, walker, path normalisation, CLI argument parsing for every command (value flags, `--`, filters, size parsing, conflicts), CLI JSON shapes and shares, category slugs, formatting, context-menu item sets, root full paths, Windows clipboard round-trip, permanent delete including read-only files, and Recycle Bin delete on a temp file. The integration tests run the real binary for help/version, usage errors, scans, `ls`, `top`, `search`, `tree`, `drives`, `delete` safety and operations, and `open`/`reveal` path validation.
+- **Tests:** `cargo test` passes 60 unit tests and 11 process-level CLI tests. Unit tests cover MFT fixups, attribute/runlist parsing, name-namespace preference, compressed/sparse sizes, tree aggregation, walker, preview downsampling and cache round-trip/validation, drive-switch cache reuse, background and preview scan completion, neighbour-aware treemap colouring, Show all item coverage, path normalisation, CLI argument parsing for every command (value flags, `--`, filters, size parsing, conflicts), CLI JSON shapes and shares, category slugs, formatting, context-menu item sets, root full paths, Windows clipboard round-trip, permanent delete including read-only files, and Recycle Bin delete on a temp file. The integration tests run the real binary for help/version, usage errors, scans, `ls`, `top`, `search`, `tree`, `drives`, `delete` safety and operations, and `open`/`reveal` path validation.
 - **CLI check:** on a synthetic 6-file fixture every query was exercised in text and JSON (sorting, filtering, path search, depth limits, truncation, metric switch); on `D:\` (`--walk`) `ls` took 318 ms, `top --metric logical` 135 ms (41,566 files), path `search` 163 ms and `tree` 96 ms, all returning valid JSON; `delete --dry-run`/`--permanent --yes`/`--recycle --yes` and drive-root refusal were tested on temp files and `C:\` (never touched); unknown commands and flags exit 2 instead of opening the GUI.
 
 ## Project layout
@@ -183,19 +187,20 @@ src/
     ntfs.rs            Windows raw-volume reader and multi-worker chunk pipeline
     walk.rs            Rayon directory-walk fallback
     model.rs           tree builder, aggregation, scope selection, top files
+    preview.rs         low-resolution preview builder and per-drive preview cache
     sys.rs             drives, volume info, elevation, console detach, clipboard, Explorer, delete helpers
     mod.rs             engine choice, fallback logic, path normalisation
     demo.rs            synthetic demo volume for scenes and tests (including the `deep` path scene)
   app/
-    mod.rs             UI state, scan worker, navigation, search, keys, scenes, startup
+    mod.rs             UI state, per-drive index cache and scan workers, preview switching, navigation, search, keys, scenes, startup
     actions.rs         context menus, open/copy/delete actions, confirmation dialog, toast
     chrome.rs          header, drive pills, toolbar, tabs, footer, scanning/failed cards
-    treemap.rs         squarified treemap and cell rendering
+    treemap.rs         squarified treemap, Show all mode, neighbour-aware tile colouring, cell rendering
     browser.rs         Browser and search results (virtual rows)
     tree.rs            collapsible tree (virtual rows)
     files.rs           Top files view (virtual rows)
     widgets.rs         shared controls and icons
-    theme.rs           palette, category/directory colours, custom SVG icons
+    theme.rs           palette, tile/category/directory colours and contrast metric, custom SVG icons
 assets/                mftree.ico, icon-256.png and make_icon.py (icon generator)
 build.rs               embeds the icon and version info with the Windows SDK rc.exe
 mftree.rc              icon + VERSIONINFO resource script

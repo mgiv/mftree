@@ -5,10 +5,12 @@ pub mod mft;
 pub mod model;
 #[cfg(windows)]
 pub mod ntfs;
+pub mod preview;
 pub mod sys;
 pub mod walk;
 
 pub use model::{Engine, Metric, Node, ScanMeta, ScanProgress, ScanResult, TopFile};
+pub use preview::{build_preview, cache_dir, load_preview, save_preview};
 pub use sys::{DriveInfo, is_elevated, list_drives, relaunch_elevated};
 
 /// Which scanner the caller wants.
